@@ -23,6 +23,18 @@ CHECKS = (
     ("Mypy", ("mypy", "src", "function_app.py", "--ignore-missing-imports")),
     ("pytest", ("pytest", "tests/unit", "tests/integration", "-q", "-m", "not integration")),
 )
+COMPLETION_EVENTS = {"Stop", "SubagentStop"}
+EVENTS = {"PreToolUse", "PostToolUse"} | COMPLETION_EVENTS
+
+
+def blocked(event, reason, continued=False):
+    if event == "PreToolUse":
+        return {"hookSpecificOutput": {
+            "hookEventName": event, "permissionDecision": "deny", "permissionDecisionReason": reason,
+        }}
+    if event in COMPLETION_EVENTS and continued:
+        return {"continue": False, "stopReason": reason, "systemMessage": reason}
+    return {"decision": "block", "reason": reason}
 
 
 def patch_paths(root, cwd, command):
@@ -34,7 +46,7 @@ def patch_paths(root, cwd, command):
 
 def ownership_issue(root, cwd, command, role):
     if not role:
-        return None
+        return "OBS_HOOK_ROLE is required. Use the role approved for this worker."
     rules = OWNED.get(role)
     if rules is None:
         return "Unknown OBS hook role. Use the role approved for this worker."
@@ -54,7 +66,9 @@ def python_lint_issue(root, cwd, command, run=subprocess.run):
     try:
         paths = patch_paths(root, cwd, command)
     except ValueError:
-        return "Verify lint manually for the patch paths outside this checkout."
+        return "The hook could not verify the patch paths in this checkout."
+    if not paths:
+        return "The hook could not identify a file path in this patch."
     files = sorted({path for path in paths if path.endswith(".py") and (root / path).is_file()})
     if not files:
         return None
@@ -94,34 +108,57 @@ def has_local_changes(root):
     raise RuntimeError("Verify the OBS branch baseline and run project handoff checks.")
 
 
-def evaluate(payload, root, role):
-    event = payload.get("hook_event_name")
-    cwd = Path(payload.get("cwd", root)).resolve()
-    command = (payload.get("tool_input") or {}).get("command") or ""
+def evaluate(event, payload, root, role):
+    if not isinstance(payload, dict) or payload.get("hook_event_name") != event:
+        raise ValueError("Unexpected OBS hook event.")
+    location = payload.get("cwd")
+    if not isinstance(location, str) or not Path(location).is_absolute():
+        raise ValueError("OBS hook requires an absolute working directory.")
+    cwd = Path(location).resolve(strict=True)
+    cwd.relative_to(root)
+    if not cwd.is_dir():
+        raise ValueError("OBS hook working directory is not a directory.")
+    if event in {"PreToolUse", "PostToolUse"}:
+        tool_input = payload.get("tool_input")
+        if payload.get("tool_name") != "apply_patch" or not isinstance(tool_input, dict):
+            raise ValueError("Expected an apply_patch request.")
+        command = tool_input.get("command")
+        if not isinstance(command, str) or not command.strip():
+            raise ValueError("Expected a patch command.")
     if event == "PreToolUse":
         issue = ownership_issue(root, cwd, command, role)
         if issue:
-            return {"hookSpecificOutput": {
-                "hookEventName": event, "permissionDecision": "deny", "permissionDecisionReason": issue,
-            }}
+            return blocked(event, issue)
     if event == "PostToolUse":
         issue = python_lint_issue(root, cwd, command)
         if issue:
-            return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": issue}}
-    if event in {"Stop", "SubagentStop"} and not payload.get("stop_hook_active"):
+            return blocked(event, issue)
+    if event in COMPLETION_EVENTS:
+        continued = payload.get("stop_hook_active", False)
+        if not isinstance(continued, bool):
+            raise ValueError("Invalid OBS completion status.")
         if has_local_changes(root):
             issue = completion_issue(root)
             if issue:
-                return {"decision": "block", "reason": issue}
+                return blocked(event, issue, continued)
     return None
 
 
 if __name__ == "__main__":
+    if len(sys.argv) != 2 or sys.argv[1] not in EVENTS:
+        sys.exit("Invalid OBS hook registration.")
+    event = sys.argv[1]
+    root = Path(__file__).resolve().parents[2]
+    payload = None
     try:
-        result = evaluate(
-            json.load(sys.stdin), Path(__file__).resolve().parents[2], os.environ.get("OBS_HOOK_ROLE"),
+        payload = json.load(sys.stdin)
+        if Path(sys.prefix).resolve() != (root / ".venv").resolve():
+            raise ValueError("OBS hook must run in this checkout's .venv.")
+        result = evaluate(event, payload, root, os.environ.get("OBS_HOOK_ROLE"))
+    except (OSError, subprocess.SubprocessError, RuntimeError, ValueError):
+        continued = isinstance(payload, dict) and payload.get("stop_hook_active") is True
+        result = blocked(
+            event, "OBS could not verify this hook request. Check the request and project environment.", continued,
         )
-        if result:
-            print(json.dumps(result))
-    except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as error:
-        print(json.dumps({"systemMessage": str(error)}))
+    if result:
+        print(json.dumps(result))

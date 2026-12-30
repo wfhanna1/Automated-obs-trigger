@@ -4,7 +4,7 @@
       {
         "matcher": "^apply_patch$",
         "hooks": [
-          {"type": "command", "command": "python3 \"$(git rev-parse --show-toplevel)/.codex/hooks/project_gate.py\""}
+          {"type": "command", "command": "root=$(git rev-parse --show-toplevel) && /bin/sh \"$root/.codex/hooks/run-project-gate.sh\" PreToolUse || exit 2"}
         ]
       }
     ],
@@ -12,21 +12,21 @@
       {
         "matcher": "^apply_patch$",
         "hooks": [
-          {"type": "command", "command": "python3 \"$(git rev-parse --show-toplevel)/.codex/hooks/project_gate.py\""}
+          {"type": "command", "command": "root=$(git rev-parse --show-toplevel) && /bin/sh \"$root/.codex/hooks/run-project-gate.sh\" PostToolUse || exit 2"}
         ]
       }
     ],
     "Stop": [
       {
         "hooks": [
-          {"type": "command", "timeout": 150, "command": "python3 \"$(git rev-parse --show-toplevel)/.codex/hooks/project_gate.py\""}
+          {"type": "command", "timeout": 150, "command": "root=$(git rev-parse --show-toplevel) && /bin/sh \"$root/.codex/hooks/run-project-gate.sh\" Stop || exit 2"}
         ]
       }
     ],
     "SubagentStop": [
       {
         "hooks": [
-          {"type": "command", "timeout": 150, "command": "python3 \"$(git rev-parse --show-toplevel)/.codex/hooks/project_gate.py\""}
+          {"type": "command", "timeout": 150, "command": "root=$(git rev-parse --show-toplevel) && /bin/sh \"$root/.codex/hooks/run-project-gate.sh\" SubagentStop || exit 2"}
         ]
       }
     ]
