@@ -1,0 +1,9 @@
+# Project instructions
+
+Read `CLAUDE.md` for this project's conventions, checks and release rules. Use the current provider and independent-review rules in `~/AGENTS.md` for model selection and worker launches. Follow the owner approval requirements for external effects, releases and use of workers.
+
+The pre-edit ownership, lint and completion checks apply in Codex. Before editing, verify the assigned paths against the project ownership table. Review roles are read-only.
+
+The Codex hook candidate in `.codex/hooks.json` requires owner trust. Install the project tools in this checkout's `.venv`. The registered commands run `.venv/bin/python` directly, regardless of the shell's default Python. Set `OBS_HOOK_ROLE` to the approved role before a worker uses structured patches. An unset or unknown role denies the edit. The pre-edit hook checks patch paths, including moves. The post-edit hook blocks on missing or failing Ruff for edited Python files. That feedback does not undo a patch that already ran. Shell commands and other tools outside the matcher still require the same ownership rules and permissions.
+
+On a changed branch, Stop and SubagentStop run Ruff, `mypy src function_app.py --ignore-missing-imports`, and `pytest tests/unit tests/integration -q -m "not integration"` in the project virtualenv. An unverifiable hook request blocks. Failed checks ask Codex to continue once. A failure on the recheck stops the flow and records the reason instead of marking the checks complete. The suite covers local and mocked tests. Live Azure tests require separate approval. Run the checks manually when the hook is untrusted, and record each result at handoff. CI still runs its own checks. Run `.venv/bin/python -m unittest discover -s .codex/hooks` to test the candidate without trusting it.
