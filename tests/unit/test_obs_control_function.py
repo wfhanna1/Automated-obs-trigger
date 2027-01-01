@@ -550,6 +550,26 @@ class TestMalformedMessage:
         # Must not raise — returns silently for dead-letter handling
         obs_control_function(msg)
 
+    def test_truncated_json_masks_credentials_in_trigger_and_error_logs(self, caplog):
+        from function_app import obs_control_function
+
+        msg = MagicMock()
+        msg.get_body.return_value = (
+            b'{\n  "command":"start",\n  "server_id":"win-server-1",\n'
+            b'  "password":"synthetic-truncated-password'
+        )
+
+        with caplog.at_level(logging.INFO, logger="function_app"):
+            obs_control_function(msg)
+
+        records = [record for record in caplog.records if record.name == "function_app"]
+        assert [record.levelno for record in records] == [logging.INFO, logging.ERROR]
+        for record in records:
+            message = record.getMessage()
+            assert '"command":"start",\n  "server_id":"win-server-1",\n  "password":"***' in message
+            assert "synthetic-truncated-password" not in message
+        assert "Unterminated string starting at: line 4 column 14" in records[1].getMessage()
+
     def test_missing_key_returns_silently(self):
         """JSON missing required keys should log error and return without raising."""
         from function_app import obs_control_function

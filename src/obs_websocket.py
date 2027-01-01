@@ -11,35 +11,15 @@ never exposed directly to the internet.
 from __future__ import annotations
 
 import logging
-import re
 import time
 
 import obsws_python as obs
 from obsws_python.error import OBSSDKRequestError
 
+from src.credential_redaction import install_log_redaction, remember_credential
+
 logger = logging.getLogger(__name__)
-
-# Pattern matching password='...' or password="..." in log messages
-_PASSWORD_PATTERN = re.compile(r"password=(['\"]).*?\1")
-
-
-class PasswordRedactionFilter(logging.Filter):
-    """Redact OBS WebSocket passwords from log messages.
-
-    The obsws_python library logs connection parameters including the
-    password in plaintext. This filter replaces the password value with
-    '***' before the message reaches any handler.
-    """
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        if isinstance(record.msg, str) and "password=" in record.msg:
-            record.msg = _PASSWORD_PATTERN.sub(r"password=\1***\1", record.msg)
-        return True
-
-
-# Install the filter on the obsws_python logger so all child loggers
-# (e.g. obsws_python.baseclient.ReqClient) inherit it.
-logging.getLogger("obsws_python").addFilter(PasswordRedactionFilter())
+install_log_redaction()
 
 # How long to wait between WebSocket connection retries
 WS_RETRY_INTERVAL = 3
@@ -74,6 +54,7 @@ def _connect(local_port: int, password: str) -> obs.ReqClient:
     Raises:
         RuntimeError: If connection cannot be established within the retry limit.
     """
+    remember_credential(password)
     last_exc: Exception | None = None
     for attempt in range(1, WS_MAX_RETRIES + 1):
         try:

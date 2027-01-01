@@ -15,6 +15,8 @@ from azure.identity import DefaultAzureCredential
 from azure.keyvault.secrets import SecretClient
 from azure.servicebus import ServiceBusClient
 
+from src.credential_redaction import redact_credentials
+
 
 def _check_service_bus(
     connection_str: str,
@@ -36,7 +38,7 @@ def _check_service_bus(
         return {"status": "healthy", "latency_ms": latency}
     except Exception as exc:
         latency = int((time.monotonic() - start) * 1000)
-        return {"status": "unhealthy", "latency_ms": latency, "error": str(exc)}
+        return {"status": "unhealthy", "latency_ms": latency, "error": redact_credentials(str(exc))}
 
 
 def _check_key_vault(
@@ -54,7 +56,7 @@ def _check_key_vault(
         return {"status": "healthy", "latency_ms": latency}
     except Exception as exc:
         latency = int((time.monotonic() - start) * 1000)
-        return {"status": "unhealthy", "latency_ms": latency, "error": str(exc)}
+        return {"status": "unhealthy", "latency_ms": latency, "error": redact_credentials(str(exc))}
 
 
 def check_health(

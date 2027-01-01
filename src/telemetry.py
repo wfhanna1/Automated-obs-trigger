@@ -9,6 +9,9 @@ import logging
 import os
 from typing import Any
 
+from src.credential_redaction import install_log_redaction
+from src.telemetry_redaction import CredentialLogProcessor, CredentialSpanProcessor, CredentialTelemetryPolicy
+
 logger = logging.getLogger(__name__)
 
 ENV_VAR = "APPLICATIONINSIGHTS_CONNECTION_STRING"
@@ -21,6 +24,7 @@ except ImportError:
 
 def configure_telemetry() -> None:
     """Set up Azure Monitor OpenTelemetry if a connection string is available."""
+    install_log_redaction()
     if configure_azure_monitor is None:
         logger.warning(
             "azure-monitor-opentelemetry is not installed -- "
@@ -37,6 +41,11 @@ def configure_telemetry() -> None:
         return
 
     try:
-        configure_azure_monitor(connection_string=connection_string)
+        configure_azure_monitor(
+            connection_string=connection_string,
+            span_processors=[CredentialSpanProcessor()],
+            log_record_processors=[CredentialLogProcessor()],
+            custom_hook_policy=CredentialTelemetryPolicy(),
+        )
     except Exception as exc:
         logger.error("Failed to configure Azure Monitor telemetry: %s", exc)

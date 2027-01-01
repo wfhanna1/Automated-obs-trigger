@@ -36,6 +36,7 @@ from event_publisher import publish_stream_started  # noqa: E402
 from queue_manager import purge_scheduled_messages  # noqa: E402
 from telemetry import configure_telemetry          # noqa: E402
 from startup_validator import validate_required_config  # noqa: E402
+from src.credential_redaction import redact_credentials, redact_raised_credentials, remember_credential  # noqa: E402
 
 configure_telemetry()
 validate_required_config()
@@ -87,6 +88,7 @@ def _get_kv_secret(kv_uri: str, secret_name: str) -> str:
     secret_value = client.get_secret(secret_name).value
     if secret_value is None:
         raise RuntimeError(f"Key Vault secret '{secret_name}' exists but has no value.")
+    remember_credential(secret_value)
     return secret_value
 
 
@@ -95,6 +97,7 @@ def _get_kv_secret(kv_uri: str, secret_name: str) -> str:
 # ---------------------------------------------------------------------------
 
 @app.route(route="load-schedule", methods=["POST"])
+@redact_raised_credentials
 def load_schedule_function(req: func.HttpRequest) -> func.HttpResponse:
     """
     Read the weekly CSV schedule from GitHub and enqueue Service Bus messages
@@ -110,7 +113,7 @@ def load_schedule_function(req: func.HttpRequest) -> func.HttpResponse:
         servers_url = _get_env("SERVERS_CONFIG_URL")
         sb_connection = _get_env("SERVICE_BUS_CONNECTION")
     except RuntimeError as exc:
-        return func.HttpResponse(str(exc), status_code=500)
+        return func.HttpResponse(redact_credentials(str(exc)), status_code=500)
 
     # Fetch and parse the schedule CSV
     try:
@@ -118,7 +121,7 @@ def load_schedule_function(req: func.HttpRequest) -> func.HttpResponse:
     except Exception as exc:
         msg = f"Failed to fetch schedule CSV from {csv_url}: {exc}"
         logger.error(msg)
-        return func.HttpResponse(msg, status_code=502)
+        return func.HttpResponse(redact_credentials(msg), status_code=502)
 
     # Fetch servers config for validation
     try:
@@ -126,14 +129,14 @@ def load_schedule_function(req: func.HttpRequest) -> func.HttpResponse:
     except Exception as exc:
         msg = f"Failed to fetch/parse servers.yaml from {servers_url}: {exc}"
         logger.error(msg)
-        return func.HttpResponse(msg, status_code=502)
+        return func.HttpResponse(redact_credentials(msg), status_code=502)
 
     try:
         entries = load_schedule(csv_text, known_server_ids=set(servers.keys()))
     except ValueError as exc:
         msg = f"Schedule validation error: {exc}"
         logger.error(msg)
-        return func.HttpResponse(msg, status_code=400)
+        return func.HttpResponse(redact_credentials(msg), status_code=400)
 
     if not entries:
         msg = "No future sessions found in schedule — nothing to enqueue."
@@ -176,7 +179,7 @@ def load_schedule_function(req: func.HttpRequest) -> func.HttpResponse:
     summary = f"Enqueued {queued} message(s)."
     if errors:
         summary += f" Errors ({len(errors)}): {'; '.join(errors)}"
-        return func.HttpResponse(summary, status_code=207)
+        return func.HttpResponse(redact_credentials(summary), status_code=207)
 
     logger.info(summary)
     return func.HttpResponse(summary, status_code=200)
@@ -191,6 +194,7 @@ def load_schedule_function(req: func.HttpRequest) -> func.HttpResponse:
     queue_name="obs-jobs",
     connection="SERVICE_BUS_CONNECTION",
 )
+@redact_raised_credentials
 def obs_control_function(msg: func.ServiceBusMessage) -> None:
     """
     Triggered by a Service Bus message at the scheduled time.
@@ -215,7 +219,8 @@ def obs_control_function(msg: func.ServiceBusMessage) -> None:
         action = data["action"]
         title = data.get("title")
     except (json.JSONDecodeError, KeyError) as exc:
-        logger.error("Malformed Service Bus message: %s — %s", body, exc)
+        # Keep the parse diagnostic before the body, which may end in an open credential value.
+        logger.error("Malformed Service Bus message: %s. Body: %s", exc, body)
         return  # Dead-letter on persistent errors is handled by Service Bus
 
     # Load server configuration
@@ -245,6 +250,7 @@ def obs_control_function(msg: func.ServiceBusMessage) -> None:
         # Key Vault secret names use hyphens; server IDs may use underscores.
         kv_id = server_id.replace("_", "-")
         ssh_key_pem = base64.b64decode(_get_kv_secret(kv_uri, f"ssh-key-{kv_id}")).decode("utf-8")
+        remember_credential(ssh_key_pem)
         obs_password = _get_kv_secret(kv_uri, f"obs-ws-password-{kv_id}")
     except Exception as exc:
         logger.error("Failed to retrieve secrets from Key Vault: %s", exc)

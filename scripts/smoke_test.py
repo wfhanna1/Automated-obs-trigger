@@ -18,9 +18,18 @@ import subprocess
 import sys
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 from azure.servicebus import ServiceBusClient, ServiceBusMessage
 from azure.servicebus.management import ServiceBusAdministrationClient
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src.credential_redaction import (  # noqa: E402
+    install_log_redaction,
+    redact_credentials,
+    redact_diagnostic,
+    redact_raised_credentials,
+)
 
 QUEUE_NAME = "obs-jobs"
 POLL_INTERVAL_SECONDS = 15
@@ -123,7 +132,13 @@ def _run_phase(args: argparse.Namespace, command: str,
             output = fetch_app_insights_exceptions(
                 args.app_insights_name, args.resource_group, sent_at_iso
             )
-            print(output)
+            try:
+                diagnostic = json.loads(output)
+            except ValueError:
+                print(redact_credentials(output))
+            else:
+                redacted = redact_diagnostic(diagnostic)
+                print(json.dumps(redacted, indent=2) if redacted != diagnostic else output)
             return 1
 
         if active <= baseline_active:
@@ -153,7 +168,9 @@ def run(args: argparse.Namespace) -> int:
     return primary_rc
 
 
+@redact_raised_credentials
 def main() -> None:
+    install_log_redaction()
     sys.exit(run(parse_args()))
 
 
