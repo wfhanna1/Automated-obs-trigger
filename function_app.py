@@ -130,6 +130,7 @@ def load_schedule_function(req: func.HttpRequest) -> func.HttpResponse:
         logger.error(msg)
         return func.HttpResponse(msg, status_code=502)
 
+    failure = None
     try:
         entries = load_schedule(csv_text, known_server_ids=known_server_ids)
     except ScheduleValidationError as exc:
@@ -141,7 +142,9 @@ def load_schedule_function(req: func.HttpRequest) -> func.HttpResponse:
         logger.error(msg)
         return func.HttpResponse(msg, status_code=400)
     except Exception as exc:
-        raise RuntimeError(f"Failed to read schedule CSV: {error_summary(exc)}") from None
+        failure = f"Failed to read schedule CSV: {error_summary(exc)}"
+    if failure is not None:
+        raise RuntimeError(failure)
 
     if not entries:
         msg = "No future sessions found in schedule — nothing to enqueue."
@@ -177,11 +180,13 @@ def load_schedule_function(req: func.HttpRequest) -> func.HttpResponse:
                             )
                             queued += 1
                         except Exception as exc:
-                            failure = f"{command}/{entry.server_id}@{scheduled_time}: {error_summary(exc)}"
-                            errors.append(failure)
-                            logger.error("Failed to enqueue message: %s", failure)
+                            send_failure = f"{command}/{entry.server_id}@{scheduled_time}: {error_summary(exc)}"
+                            errors.append(send_failure)
+                            logger.error("Failed to enqueue message: %s", send_failure)
     except Exception as exc:
-        raise RuntimeError(f"Cannot access schedule queue: {error_summary(exc)}") from None
+        failure = f"Cannot access schedule queue: {error_summary(exc)}"
+    if failure is not None:
+        raise RuntimeError(failure)
 
     summary = f"Enqueued {queued} message(s)."
     if errors:
@@ -217,6 +222,7 @@ def obs_control_function(msg: func.ServiceBusMessage) -> None:
     """
     logger.info("OBSControl triggered.")
 
+    failure = None
     try:
         data = json.loads(msg.get_body().decode("utf-8"))
         command = data["command"]
@@ -227,7 +233,10 @@ def obs_control_function(msg: func.ServiceBusMessage) -> None:
         logger.error("Malformed Service Bus message.")
         return  # Dead-letter on persistent errors is handled by Service Bus
     except Exception as exc:
-        raise RuntimeError(f"Cannot read Service Bus message: {error_summary(exc)}") from None
+        failure = f"Cannot read Service Bus message: {error_summary(exc)}"
+    # Raise after leaving each handler so the original exception is detached.
+    if failure is not None:
+        raise RuntimeError(failure)
 
     # Load server configuration
     try:
@@ -248,7 +257,8 @@ def obs_control_function(msg: func.ServiceBusMessage) -> None:
     except Exception as exc:
         failure = f"Cannot load servers config: {error_summary(exc)}"
         logger.error(failure)
-        raise RuntimeError(failure) from None  # Preserve Service Bus retry / dead-letter.
+    if failure is not None:
+        raise RuntimeError(failure)  # Preserve Service Bus retry / dead-letter.
 
     # Fetch secrets from Key Vault at runtime
     try:
@@ -260,7 +270,8 @@ def obs_control_function(msg: func.ServiceBusMessage) -> None:
     except Exception as exc:
         failure = f"Failed to retrieve secrets from Key Vault: {error_summary(exc)}"
         logger.error(failure)
-        raise RuntimeError(failure) from None
+    if failure is not None:
+        raise RuntimeError(failure)
 
     logged_action = action if action in ("recording", "streaming") else "unknown action"
     try:

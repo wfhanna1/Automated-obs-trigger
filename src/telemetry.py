@@ -23,7 +23,7 @@ except ImportError:
 
 def configure_telemetry() -> None:
     """Set up Azure Monitor OpenTelemetry if a connection string is available."""
-    for namespace in ("azure", "paramiko", "uamqp", "urllib3"):
+    for namespace in ("azure", "msal", "paramiko", "uamqp", "urllib3"):
         suppress_library_logs(namespace)
 
     if configure_azure_monitor is None:
@@ -44,8 +44,14 @@ def configure_telemetry() -> None:
     try:
         configure_azure_monitor(
             connection_string=connection_string,
-            # Outbound dependency telemetry can include URL fields and SDK exceptions.
-            instrumentation_options={"requests": {"enabled": False}, "azure_sdk": {"enabled": False}},
+            # Disabling requests alone still lets urllib3 trace its transport.
+            # Both HTTP instrumentors and the Azure SDK can export raw dependency data.
+            instrumentation_options={
+                "azure_sdk": {"enabled": False},
+                "requests": {"enabled": False},
+                "urllib": {"enabled": False},
+                "urllib3": {"enabled": False},
+            },
         )
     except Exception as exc:
         logger.error("Failed to configure Azure Monitor telemetry: %s", error_summary(exc))

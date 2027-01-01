@@ -170,6 +170,32 @@ def _make_http_request(body: bytes = b"") -> MagicMock:
     return req
 
 
+@pytest.mark.parametrize(
+    ("dependency", "diagnostic"),
+    [
+        ("load_schedule", "Failed to read schedule CSV: RuntimeError"),
+        ("ServiceBusClient.from_connection_string", "Cannot access schedule queue: RuntimeError"),
+    ],
+)
+def test_unhandled_schedule_failure_has_no_raw_exception_context(
+    dependency, diagnostic, valid_csv_text, sample_servers_yaml, monkeypatch
+):
+    from function_app import load_schedule_function
+
+    monkeypatch.setenv("GITHUB_RAW_CSV_URL", "https://example.invalid/schedule")
+    monkeypatch.setenv("SERVERS_CONFIG_URL", "https://example.invalid/config")
+    monkeypatch.setenv("SERVICE_BUS_CONNECTION", "SharedAccessKey=synthetic-queue-secret")
+    with (
+        patch("function_app._fetch_text", side_effect=[valid_csv_text, sample_servers_yaml]),
+        patch(f"function_app.{dependency}", side_effect=RuntimeError("synthetic-raw-error")),
+        pytest.raises(RuntimeError, match=diagnostic) as caught,
+    ):
+        load_schedule_function(_make_http_request())
+
+    assert caught.value.__context__ is None
+    assert caught.value.__cause__ is None
+
+
 # ---------------------------------------------------------------------------
 # Tests: load_schedule_function — env var failures
 # ---------------------------------------------------------------------------

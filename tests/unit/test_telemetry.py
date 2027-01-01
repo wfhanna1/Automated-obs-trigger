@@ -7,6 +7,7 @@ These tests are written against the expected contract of the module.
 They WILL FAIL until src/telemetry.py is implemented.
 """
 
+import io
 import logging
 import sys
 import os
@@ -57,6 +58,39 @@ class TestConfigureTelemetryHappyPath:
         assert connection_string in (
             _call_kwargs.args + tuple(_call_kwargs.kwargs.values())
         )
+
+    @patch("telemetry.configure_azure_monitor")
+    def test_telemetry_disables_dependency_instrumentation(self, mock_configure):
+        from telemetry import configure_telemetry
+
+        configure_telemetry()
+
+        options = mock_configure.call_args.kwargs["instrumentation_options"]
+        assert all(options[name]["enabled"] is False for name in ("azure_sdk", "requests", "urllib", "urllib3"))
+
+    @patch("telemetry.configure_azure_monitor")
+    def test_authentication_records_stay_out_of_host_handlers(self, _mock_configure, monkeypatch):
+        from telemetry import configure_telemetry
+
+        # Restore the namespaces after exercising the real logging hierarchy.
+        for namespace in ("azure", "msal", "paramiko", "uamqp", "urllib3"):
+            dependency_logger = logging.getLogger(namespace)
+            monkeypatch.setattr(dependency_logger, "handlers", dependency_logger.handlers.copy())
+            monkeypatch.setattr(dependency_logger, "propagate", True)
+
+        output = io.StringIO()
+        handler = logging.StreamHandler(output)
+        root = logging.getLogger()
+        root.addHandler(handler)
+        try:
+            configure_telemetry()
+            for name in ("azure.identity", "msal.managed_identity", "paramiko.transport", "uamqp.client", "urllib3.connectionpool"):
+                logging.getLogger(name).warning("Synthetic authentication response: %s", "synthetic-auth-token")
+            logging.getLogger("telemetry").warning("Safe operational message")
+        finally:
+            root.removeHandler(handler)
+
+        assert output.getvalue().strip() == "Safe operational message"
 
 
 # ---------------------------------------------------------------------------

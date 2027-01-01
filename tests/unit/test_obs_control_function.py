@@ -563,17 +563,34 @@ class TestMalformedMessage:
 
         obs_control_function(msg)
 
+    def test_message_decode_failure_retries_without_attached_payload(self):
+        from function_app import obs_control_function
+
+        msg = MagicMock()
+        msg.get_body.return_value = b"\xffsynthetic-message-token"
+
+        with pytest.raises(RuntimeError, match="Cannot read Service Bus message: UnicodeDecodeError") as caught:
+            obs_control_function(msg)
+
+        assert caught.value.__context__ is None
+        assert caught.value.__cause__ is None
+
     @patch("function_app._load_servers_config")
     @patch("function_app._get_env")
-    def test_config_load_failure_reraises(self, mock_get_env, mock_load_servers):
+    def test_config_load_failure_reraises(self, mock_get_env, mock_load_servers, caplog):
         """Config load failure must re-raise for Service Bus retry."""
         from function_app import obs_control_function
 
         mock_get_env.return_value = "https://example.com"
-        mock_load_servers.side_effect = Exception("network error")
+        mock_load_servers.side_effect = ConnectionError("synthetic-config-token")
 
-        with pytest.raises(Exception, match="Cannot load servers config: Exception"):
+        with pytest.raises(RuntimeError, match="Cannot load servers config: ConnectionError") as caught:
             obs_control_function(_make_sb_message(VALID_BODY))
+
+        assert caught.value.__context__ is None
+        assert caught.value.__cause__ is None
+        assert "Cannot load servers config: ConnectionError" in caplog.text
+        assert "synthetic-config-token" not in caplog.text
 
     @patch("function_app._load_servers_config")
     @patch("function_app._get_env")
@@ -589,16 +606,23 @@ class TestMalformedMessage:
     @patch("function_app._get_kv_secret")
     @patch("function_app._load_servers_config")
     @patch("function_app._get_env")
-    def test_key_vault_failure_reraises(self, mock_get_env, mock_load_servers, mock_get_kv_secret, fake_server_config):
+    def test_key_vault_failure_reraises(
+        self, mock_get_env, mock_load_servers, mock_get_kv_secret, fake_server_config, caplog
+    ):
         """Key Vault failure must re-raise for Service Bus retry."""
         from function_app import obs_control_function
 
         mock_get_env.return_value = "https://fake-vault.vault.azure.net/"
         mock_load_servers.return_value = fake_server_config
-        mock_get_kv_secret.side_effect = Exception("Key Vault unreachable")
+        mock_get_kv_secret.side_effect = PermissionError("Bearer synthetic-vault-token")
 
-        with pytest.raises(Exception, match="Failed to retrieve secrets from Key Vault: Exception"):
+        with pytest.raises(RuntimeError, match="Failed to retrieve secrets from Key Vault: PermissionError") as caught:
             obs_control_function(_make_sb_message(VALID_BODY))
+
+        assert caught.value.__context__ is None
+        assert caught.value.__cause__ is None
+        assert "Failed to retrieve secrets from Key Vault: PermissionError" in caplog.text
+        assert "synthetic-vault-token" not in caplog.text
 
 
 # ---------------------------------------------------------------------------
