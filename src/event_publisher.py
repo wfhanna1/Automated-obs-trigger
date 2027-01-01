@@ -36,8 +36,6 @@ from azure.servicebus import ServiceBusClient, ServiceBusMessage
 from opentelemetry import trace as _otel_trace
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
-from src.safe_logging import error_summary
-
 logger = logging.getLogger(__name__)
 
 # Circuit breaker: open after 3 consecutive failures, half-open after 60s
@@ -142,6 +140,12 @@ def publish_stream_started(
     try:
         event_json = build_stream_started_event(location, title)
         _send_event(connection_str, topic_name, event_json)
-        logger.info("Published StreamStarted event.")
+        logger.info(
+            "Published StreamStarted event for location=%s title=%s",
+            location, title,
+        )
     except Exception as exc:
-        logger.error("Failed to publish StreamStarted event: %s", error_summary(exc))
+        logger.error(
+            "Failed to publish StreamStarted event for location=%s: %s",
+            location, exc,
+        )

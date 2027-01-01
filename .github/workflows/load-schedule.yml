@@ -25,17 +25,20 @@ jobs:
           AZURE_FUNCTION_BASE_URL: ${{ secrets.AZURE_FUNCTION_BASE_URL }}
           AZURE_FUNCTION_KEY: ${{ secrets.AZURE_FUNCTION_KEY }}
         run: |
-          HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+          HTTP_STATUS=$(curl -s -o /tmp/response.txt -w "%{http_code}" \
             -X POST \
             "$AZURE_FUNCTION_BASE_URL/api/load-schedule" \
             -H "x-functions-key: $AZURE_FUNCTION_KEY" \
             -H "Content-Type: application/json")
 
+          echo "--- Function response ---"
+          cat /tmp/response.txt
+          echo ""
           echo "HTTP status: $HTTP_STATUS"
 
           # Fail the workflow if the function returned an error status
           if [ "$HTTP_STATUS" -ge 400 ]; then
-            echo "LoadSchedule function returned HTTP $HTTP_STATUS."
+            echo "LoadSchedule function returned HTTP $HTTP_STATUS — check the response above."
             exit 1
           fi
 

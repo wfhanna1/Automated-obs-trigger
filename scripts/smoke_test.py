@@ -3,22 +3,33 @@
 smoke_test.py -- Post-deployment smoke test for the OBS Service Bus pipeline.
 
 Sends one Service Bus message to obs-jobs and confirms the OBSControl function
-consumes it without dead-lettering it.
+consumes it without dead-lettering it. If dead-lettered, fetches the exception
+from App Insights and prints it so the failure is immediately actionable.
 
 Exit codes:
   0 -- message consumed successfully
-  1 -- message dead-lettered
+  1 -- message dead-lettered (App Insights exception printed to stdout)
   2 -- timeout: message neither consumed nor dead-lettered within the wait window
 """
 
 import argparse
 import json
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 from azure.servicebus import ServiceBusClient, ServiceBusMessage
 from azure.servicebus.management import ServiceBusAdministrationClient
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src.credential_redaction import (  # noqa: E402
+    install_log_redaction,
+    redact_credentials,
+    redact_diagnostic,
+    redact_raised_credentials,
+)
 
 QUEUE_NAME = "obs-jobs"
 POLL_INTERVAL_SECONDS = 15
@@ -30,6 +41,10 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--sb-connection-string", required=True,
                         help="Azure Service Bus connection string")
+    parser.add_argument("--app-insights-name", required=True,
+                        help="App Insights component name (e.g. obs-scheduler-ai-xheofbriqbtrw)")
+    parser.add_argument("--resource-group", default="obs-scheduler-rg",
+                        help="Azure resource group containing the App Insights component")
     parser.add_argument("--server-id", default="win-server-1",
                         help="Server ID matching an entry in servers.yaml")
     parser.add_argument("--action", default="recording",
@@ -57,6 +72,33 @@ def send_message(connection_string: str, payload: str) -> None:
             sender.send_messages(ServiceBusMessage(payload))
 
 
+def fetch_app_insights_exceptions(
+    app_insights_name: str,
+    resource_group: str,
+    since_iso: str,
+) -> str:
+    """Query App Insights for exceptions since sent_at and return the raw output."""
+    kql = (
+        "exceptions"
+        f" | where timestamp >= datetime('{since_iso}')"
+        " | project timestamp, type, outerMessage, innermostMessage"
+        " | order by timestamp asc"
+    )
+    result = subprocess.run(
+        [
+            "az", "monitor", "app-insights", "query",
+            "--app", app_insights_name,
+            "--resource-group", resource_group,
+            "--analytics-query", kql,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        return f"[App Insights query failed]\nstderr: {result.stderr.strip()}"
+    return result.stdout.strip()
+
+
 def _run_phase(args: argparse.Namespace, command: str,
                admin_client: ServiceBusAdministrationClient) -> int:
     """Send one message with the given command and poll for its outcome.
@@ -70,7 +112,7 @@ def _run_phase(args: argparse.Namespace, command: str,
     payload = build_payload(args.server_id, args.action, command)
     sent_at_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    print(f"[smoke_test] Sending message at {sent_at_iso}.")
+    print(f"[smoke_test] Sending message at {sent_at_iso}: {payload}")
     send_message(args.sb_connection_string, payload)
     print(
         f"[smoke_test] Polling every {POLL_INTERVAL_SECONDS}s "
@@ -86,6 +128,17 @@ def _run_phase(args: argparse.Namespace, command: str,
 
         if dlq > baseline_dlq:
             print("[smoke_test] FAIL: Message was dead-lettered.")
+            print("[smoke_test] Fetching exceptions from App Insights...")
+            output = fetch_app_insights_exceptions(
+                args.app_insights_name, args.resource_group, sent_at_iso
+            )
+            try:
+                diagnostic = json.loads(output)
+            except ValueError:
+                print(redact_credentials(output))
+            else:
+                redacted = redact_diagnostic(diagnostic)
+                print(json.dumps(redacted, indent=2) if redacted != diagnostic else output)
             return 1
 
         if active <= baseline_active:
@@ -115,13 +168,10 @@ def run(args: argparse.Namespace) -> int:
     return primary_rc
 
 
+@redact_raised_credentials
 def main() -> None:
-    try:
-        exit_code = run(parse_args())
-    except Exception as exc:
-        print(f"[smoke_test] FAIL: {type(exc).__name__}.", file=sys.stderr)
-        exit_code = 1
-    sys.exit(exit_code)
+    install_log_redaction()
+    sys.exit(run(parse_args()))
 
 
 if __name__ == "__main__":

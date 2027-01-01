@@ -25,10 +25,6 @@ REQUIRED_COLUMNS = {"server_id", "date", "start_time", "stop_time", "action", "t
 VALID_ACTIONS = {"recording", "streaming"}
 
 
-class ScheduleValidationError(ValueError):
-    """A diagnostic containing row and column information suitable for logging."""
-
-
 @dataclass
 class ScheduleEntry:
     server_id: str
@@ -59,12 +55,12 @@ def load_schedule(csv_text: str, known_server_ids: set[str] | None = None) -> li
     )
 
     if reader.fieldnames is None:
-        raise ScheduleValidationError("CSV is empty or has no header row.")
+        raise ValueError("CSV is empty or has no header row.")
 
     actual_columns = {col.strip() for col in reader.fieldnames}
     missing = REQUIRED_COLUMNS - actual_columns
     if missing:
-        raise ScheduleValidationError(f"CSV is missing required columns: {sorted(missing)}")
+        raise ValueError(f"CSV is missing required columns: {missing}")
 
     entries: list[ScheduleEntry] = []
     now_utc = datetime.now(tz=pytz.utc)
@@ -81,35 +77,35 @@ def load_schedule(csv_text: str, known_server_ids: set[str] | None = None) -> li
 
         # Validate action
         if action not in VALID_ACTIONS:
-            raise ScheduleValidationError(
-                f"Row {row_num}: invalid action. Expected recording or streaming."
+            raise ValueError(
+                f"Row {row_num}: invalid action '{action}'. Must be one of {VALID_ACTIONS}."
             )
 
         # Validate timezone
         try:
             tz = pytz.timezone(tz_name)
         except pytz.UnknownTimeZoneError:
-            raise ScheduleValidationError(f"Row {row_num}: unknown timezone.") from None
+            raise ValueError(f"Row {row_num}: unknown timezone '{tz_name}'.")
 
         # Validate server_id
         if known_server_ids is not None and server_id not in known_server_ids:
-            raise ScheduleValidationError(
-                f"Row {row_num}: server_id not found in servers.yaml."
+            raise ValueError(
+                f"Row {row_num}: server_id '{server_id}' not found in servers.yaml."
             )
 
         # Parse datetimes
         try:
             start_naive = datetime.strptime(f"{date_str} {start_str}", "%Y-%m-%d %H:%M")
             stop_naive = datetime.strptime(f"{date_str} {stop_str}", "%Y-%m-%d %H:%M")
-        except ValueError:
-            raise ScheduleValidationError(
-                f"Row {row_num}: cannot parse date/time. "
+        except ValueError as exc:
+            raise ValueError(
+                f"Row {row_num}: cannot parse date/time — {exc}. "
                 "Expected date=YYYY-MM-DD, start_time/stop_time=HH:MM."
-            ) from None
+            )
 
         if stop_naive == start_naive:
-            raise ScheduleValidationError(
-                f"Row {row_num}: stop_time must be after start_time."
+            raise ValueError(
+                f"Row {row_num}: stop_time '{stop_str}' must be after start_time '{start_str}'."
             )
 
         # If stop_time is earlier than start_time, the session crosses midnight
@@ -121,7 +117,10 @@ def load_schedule(csv_text: str, known_server_ids: set[str] | None = None) -> li
 
         # Skip sessions that have already ended
         if stop_dt <= now_utc:
-            logger.info("Skipping past session at CSV row %d (already ended).", row_num)
+            logger.info(
+                "Skipping past session: server=%s date=%s start=%s (already ended).",
+                server_id, date_str, start_str,
+            )
             continue
 
         # Parse optional title column

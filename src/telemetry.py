@@ -9,7 +9,8 @@ import logging
 import os
 from typing import Any
 
-from src.safe_logging import error_summary, suppress_library_logs
+from src.credential_redaction import install_log_redaction
+from src.telemetry_redaction import CredentialLogProcessor, CredentialSpanProcessor, CredentialTelemetryPolicy
 
 logger = logging.getLogger(__name__)
 
@@ -23,9 +24,7 @@ except ImportError:
 
 def configure_telemetry() -> None:
     """Set up Azure Monitor OpenTelemetry if a connection string is available."""
-    for namespace in ("azure", "msal", "paramiko", "uamqp", "urllib3"):
-        suppress_library_logs(namespace)
-
+    install_log_redaction()
     if configure_azure_monitor is None:
         logger.warning(
             "azure-monitor-opentelemetry is not installed -- "
@@ -44,14 +43,9 @@ def configure_telemetry() -> None:
     try:
         configure_azure_monitor(
             connection_string=connection_string,
-            # Disabling requests alone still lets urllib3 trace its transport.
-            # Both HTTP instrumentors and the Azure SDK can export raw dependency data.
-            instrumentation_options={
-                "azure_sdk": {"enabled": False},
-                "requests": {"enabled": False},
-                "urllib": {"enabled": False},
-                "urllib3": {"enabled": False},
-            },
+            span_processors=[CredentialSpanProcessor()],
+            log_record_processors=[CredentialLogProcessor()],
+            custom_hook_policy=CredentialTelemetryPolicy(),
         )
     except Exception as exc:
-        logger.error("Failed to configure Azure Monitor telemetry: %s", error_summary(exc))
+        logger.error("Failed to configure Azure Monitor telemetry: %s", exc)

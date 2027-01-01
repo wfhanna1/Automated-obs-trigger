@@ -7,7 +7,6 @@ These tests are written against the expected contract of the module.
 They WILL FAIL until src/telemetry.py is implemented.
 """
 
-import io
 import logging
 import sys
 import os
@@ -58,39 +57,6 @@ class TestConfigureTelemetryHappyPath:
         assert connection_string in (
             _call_kwargs.args + tuple(_call_kwargs.kwargs.values())
         )
-
-    @patch("telemetry.configure_azure_monitor")
-    def test_telemetry_disables_dependency_instrumentation(self, mock_configure):
-        from telemetry import configure_telemetry
-
-        configure_telemetry()
-
-        options = mock_configure.call_args.kwargs["instrumentation_options"]
-        assert all(options[name]["enabled"] is False for name in ("azure_sdk", "requests", "urllib", "urllib3"))
-
-    @patch("telemetry.configure_azure_monitor")
-    def test_authentication_records_stay_out_of_host_handlers(self, _mock_configure, monkeypatch):
-        from telemetry import configure_telemetry
-
-        # Restore the namespaces after exercising the real logging hierarchy.
-        for namespace in ("azure", "msal", "paramiko", "uamqp", "urllib3"):
-            dependency_logger = logging.getLogger(namespace)
-            monkeypatch.setattr(dependency_logger, "handlers", dependency_logger.handlers.copy())
-            monkeypatch.setattr(dependency_logger, "propagate", True)
-
-        output = io.StringIO()
-        handler = logging.StreamHandler(output)
-        root = logging.getLogger()
-        root.addHandler(handler)
-        try:
-            configure_telemetry()
-            for name in ("azure.identity", "msal.managed_identity", "paramiko.transport", "uamqp.client", "urllib3.connectionpool"):
-                logging.getLogger(name).warning("Synthetic authentication response: %s", "synthetic-auth-token")
-            logging.getLogger("telemetry").warning("Safe operational message")
-        finally:
-            root.removeHandler(handler)
-
-        assert output.getvalue().strip() == "Safe operational message"
 
 
 # ---------------------------------------------------------------------------
@@ -207,3 +173,112 @@ class TestConfigureTelemetrySdkError:
         # Assert
         assert len(caplog.records) >= 1
         assert any(r.levelno == logging.ERROR for r in caplog.records)
+
+
+@patch("telemetry.configure_azure_monitor")
+def test_dependency_export_keeps_span_and_exception_detail(mock_configure):
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+    from opentelemetry.trace import SpanKind
+    from telemetry import configure_telemetry
+
+    configure_telemetry()
+    settings = mock_configure.call_args.kwargs
+    assert "instrumentation_options" not in settings
+
+    sink = InMemorySpanExporter()
+    provider = TracerProvider()
+    try:
+        for processor in settings["span_processors"]:
+            provider.add_span_processor(processor)
+        provider.add_span_processor(SimpleSpanProcessor(sink))
+        tracer = provider.get_tracer(__name__)
+        token = "fake-trace-token"
+        try:
+            with tracer.start_as_current_span("GET", kind=SpanKind.CLIENT) as span:
+                span.set_attribute("http.url", f"https://example.invalid/config?token={token}&mode=debug")
+                span.set_attribute("http.status_code", 401)
+                raise ConnectionError(f"Provider rejected Authorization: Bearer {token}; attempt 2")
+        except ConnectionError:
+            pass
+
+        exported, = sink.get_finished_spans()
+        assert exported.name == "GET"
+        assert exported.kind is SpanKind.CLIENT
+        assert exported.attributes["http.url"] == "https://example.invalid/config?token=***&mode=debug"
+        assert exported.attributes["http.status_code"] == 401
+        assert "Provider rejected Authorization: Bearer ***; attempt 2" in exported.status.description
+        event, = exported.events
+        assert event.name == "exception"
+        assert event.attributes["exception.type"] == "ConnectionError"
+        assert "Traceback (most recent call last)" in event.attributes["exception.stacktrace"]
+        assert token not in exported.to_json()
+    finally:
+        provider.shutdown()
+
+
+@patch("telemetry.configure_azure_monitor")
+def test_azure_telemetry_policy_preserves_fields_and_metric_dimensions(mock_configure):
+    import json
+    from azure.core.pipeline import PipelineContext, PipelineRequest
+    from azure.core.rest import HttpRequest
+    from telemetry import configure_telemetry
+
+    configure_telemetry()
+    policy = mock_configure.call_args.kwargs["custom_hook_policy"]
+    envelope = {
+        "name": "Microsoft.ApplicationInsights.Metric",
+        "iKey": "synthetic-routing-id",
+        "data": {
+            "baseType": "MetricData",
+            "baseData": {
+                "metrics": [{"name": "http.client.duration", "value": 2}],
+                "properties": {"http.url": "https://example.invalid/jobs?code=fake-code&channel=blue"},
+            },
+        },
+    }
+    request = HttpRequest("POST", "https://monitor.example.invalid/track", json=[envelope])
+    policy.on_request(PipelineRequest(request, PipelineContext(None)))
+
+    expected = envelope["data"]["baseData"]["properties"]
+    expected["http.url"] = "https://example.invalid/jobs?code=***&channel=blue"
+    assert json.loads(request.content) == [envelope]
+
+
+@patch("telemetry.configure_azure_monitor")
+def test_exported_log_retains_structured_fields_and_exception_stack(mock_configure):
+    from opentelemetry.instrumentation.logging.handler import LoggingHandler
+    from opentelemetry.sdk._logs import LoggerProvider
+    from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
+    from telemetry import configure_telemetry
+
+    configure_telemetry()
+    sink = InMemoryLogRecordExporter()
+    provider = LoggerProvider()
+    for processor in mock_configure.call_args.kwargs["log_record_processors"]:
+        provider.add_log_record_processor(processor)
+    provider.add_log_record_processor(SimpleLogRecordProcessor(sink))
+    logger = logging.getLogger("msal.managed_identity")
+    handler = LoggingHandler(logger_provider=provider)
+    logger.addHandler(handler)
+    token = "fake-msal-token"
+    try:
+        try:
+            raise ValueError(f"MSAL returned access_token={token}, status=401")
+        except ValueError:
+            logger.exception("Token request rejected on attempt %d", 2, extra={
+                "server": "example.invalid", "http.request.header.authorization": [f"Bearer {token}"],
+            })
+        exported, = sink.get_finished_logs()
+        record = exported.log_record
+        assert record.body == "Token request rejected on attempt 2"
+        assert record.severity_text == "ERROR"
+        assert record.attributes["server"] == "example.invalid"
+        assert record.attributes["http.request.header.authorization"] == ("Bearer ***",)
+        assert record.attributes["exception.message"] == "MSAL returned access_token=***, status=401"
+        assert "Traceback (most recent call last)" in record.attributes["exception.stacktrace"]
+        assert token not in repr(record.attributes)
+    finally:
+        logger.removeHandler(handler)
+        provider.shutdown()
