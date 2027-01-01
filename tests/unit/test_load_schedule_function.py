@@ -5,7 +5,7 @@ Unit tests for the load_schedule_function (HTTP trigger) and its helper
 functions (_get_env, _fetch_text, _load_servers_config, _get_kv_secret)
 in function_app.py.
 
-All external dependencies (requests, yaml, Azure SDK) are mocked.
+Network dependencies are mocked.
 """
 
 import json
@@ -221,6 +221,26 @@ class TestLoadScheduleFunctionFetchErrors:
 
         assert resp.status_code == 502
         assert "Failed to fetch/parse servers.yaml" in resp.get_body().decode()
+
+    @patch("function_app._fetch_text")
+    @patch("function_app._get_env")
+    def test_malformed_yaml_response_and_log_mask_unclosed_password(self, mock_get_env, mock_fetch, caplog):
+        from function_app import load_schedule_function
+
+        mock_get_env.return_value = "https://example.invalid/servers.yaml"
+        mock_fetch.side_effect = [
+            "csv data",
+            'servers:\n  win-server-1:\n    password: "synthetic-yaml-route-token\n    port: 4455\n',
+        ]
+
+        resp = load_schedule_function(_make_http_request())
+
+        assert resp.status_code == 502
+        for diagnostic in (resp.get_body().decode(), caplog.text):
+            assert "https://example.invalid/servers.yaml" in diagnostic
+            assert "found unexpected end of stream" in diagnostic
+            assert 'password: "***' in diagnostic
+            assert "synthetic-yaml-route-token" not in diagnostic
 
 
 # ---------------------------------------------------------------------------

@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+import yaml
 from obsws_python.error import OBSSDKRequestError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
@@ -41,6 +42,10 @@ from src.credential_redaction import redact_credentials, redact_raised_credentia
             "Endpoint=sb://example.invalid/;SharedAccessKeyName=Sender;SharedAccessKey=***;EntityPath=obs-jobs",
         ),
         (
+            'password: "synthetic-first-line\r\n  synthetic-second-line"\r\nport: 4455',
+            'password: "***\r\n***"\r\nport: 4455',
+        ),
+        (
             "Signature SharedAccessSignature sr=obs-jobs&sig=fake%2Bsig&se=123 status=401",
             "Signature SharedAccessSignature sr=obs-jobs&sig=***&se=123 status=401",
         ),
@@ -60,6 +65,56 @@ from src.credential_redaction import redact_credentials, redact_raised_credentia
 )
 def test_masks_only_credential_values(source, expected):
     assert redact_credentials(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            'servers:\r\n  password: "synthetic-yaml-fragment\r\n  port: 4455\r\n',
+            'servers:\r\n  password: "***\r\n  port: 4455\r\n',
+        ),
+        (
+            'password: "synthetic-yaml-fragment\nport: "4455"\n',
+            'password: "***\nport: "4455"\n',
+        ),
+        (
+            "password: 'synthetic-yaml-with-a-doubled-''-quote\nport: 4455\n",
+            "password: '***\nport: 4455\n",
+        ),
+        (
+            r'{"server_id":"win-server-1","access_token":"synthetic-json-fragment\"partial' + "\\",
+            '{"server_id":"win-server-1","access_token":"***',
+        ),
+        (
+            '{"id":"https://vault.example.invalid/secrets/obs","value":"synthetic-vault-fragment',
+            '{"id":"https://vault.example.invalid/secrets/obs","value":"***',
+        ),
+    ],
+)
+def test_masks_unclosed_credentials_without_changing_other_lines(source, expected):
+    assert redact_credentials(source) == expected
+    assert redact_credentials(expected) == expected
+
+
+def test_yaml_scanner_error_masks_unclosed_credentials_in_marks():
+    source = 'servers:\n  win-server-1:\n    password: "synthetic-yaml-fragment\n    port: 4455\n'
+
+    @redact_raised_credentials
+    def load_config():
+        return yaml.safe_load(source)
+
+    with pytest.raises(yaml.scanner.ScannerError) as caught:
+        load_config()
+
+    error = caught.value
+    assert "synthetic-yaml-fragment" not in str(error)
+    assert 'password: "***' in str(error)
+    assert "while scanning a quoted scalar" in str(error)
+    assert "found unexpected end of stream" in str(error)
+    assert "line 3, column 15" in str(error)
+    for mark in (error.context_mark, error.problem_mark):
+        assert mark.buffer == source.replace("synthetic-yaml-fragment", "***") + "\0"
 
 
 def test_obs_sdk_preserves_connection_and_response_records(monkeypatch, caplog):

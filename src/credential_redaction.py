@@ -36,14 +36,26 @@ _FIELDS = (
     r"account[_-]?key|instrumentationkey|private[_-]?key|sig"
 )
 _FIELD_NAME = re.compile(rf"(?:{_FIELDS}|authentication|authorization|proxy[-_]authorization)\Z", re.IGNORECASE)
+_LINE_BREAKS = r"\r\n\x85\u2028\u2029"
+_QUOTED_LINE_BREAK = rf"(?:\\)?[{_LINE_BREAKS}]"
+_AFTER_MULTILINE_QUOTE = r"(?=$|[\s\0,;:&.)}\]])"
+_QUOTED_FIELD_VALUE = (
+    # A quote opening later diagnostic text is not the end of a multiline value.
+    rf'''"(?P<double>(?:\\[^\0{_LINE_BREAKS}]|[^"\\\0{_LINE_BREAKS}]|(?P<double_break>{_QUOTED_LINE_BREAK}))*)"'''
+    rf"(?(double_break){_AFTER_MULTILINE_QUOTE})"
+    rf"|'(?P<single>(?:''|\\[^\0{_LINE_BREAKS}]|[^'\\\0{_LINE_BREAKS}]|(?P<single_break>{_QUOTED_LINE_BREAK}))*)'(?!')"
+    rf"(?(single_break){_AFTER_MULTILINE_QUOTE})"
+    # Stop incomplete values at a line ending or PyYAML's buffer sentinel.
+    rf'''|(?P<unclosed>["'])[^\0{_LINE_BREAKS}]+'''
+)
 _FIELD = re.compile(
     rf"(?P<label>(?<![\w.-])['\"]?(?:{_FIELDS})['\"]?\s*[:=]\s*)"
-    r"""(?:"(?P<double>(?:\\.|[^"\\])*)"|'(?P<single>(?:\\.|[^'\\])*)'|(?P<bare>[^\s,;&'"}\]]+))""",
-    re.IGNORECASE | re.DOTALL,
+    rf"""(?:{_QUOTED_FIELD_VALUE}|[^\s,;&'"\0}}\]]+)""",
+    re.IGNORECASE,
 )
 _KEY_VAULT_ID = re.compile(r'''["']id["']\s*:\s*["']https://[^"'\s]+/secrets/[^"'\s]+''', re.IGNORECASE)
 _KEY_VAULT_VALUE = re.compile(
-    r'''(?P<label>["']value["']\s*:\s*)(?:"(?P<double>(?:\\.|[^"\\])*)"|'(?P<single>(?:\\.|[^'\\])*)')''',
+    rf'''(?P<label>["']value["']\s*:\s*)(?:{_QUOTED_FIELD_VALUE})''',
     re.IGNORECASE,
 )
 _QUERY_CODE = re.compile(r"([?&](?:code|client_assertion)=)([^&#\s'\"]+)", re.IGNORECASE)
@@ -87,11 +99,11 @@ def remember_credential(value: str) -> None:
 
 
 def _mask_field(match: re.Match[str]) -> str:
-    if match.group("double") is not None:
-        return f'{match["label"]}"{MASK if match["double"] else ""}"'
-    if match.group("single") is not None:
-        return f"{match['label']}'{MASK if match['single'] else ''}'"
-    return match["label"] + MASK
+    for group, delimiter in (("double", '"'), ("single", "'")):
+        if (value := match[group]) is not None:
+            masked = re.sub(rf"[^{_LINE_BREAKS}]+", MASK, value)
+            return f"{match['label']}{delimiter}{masked}{delimiter}"
+    return match["label"] + (match["unclosed"] or "") + MASK
 
 
 def redact_credentials(text: str) -> str:

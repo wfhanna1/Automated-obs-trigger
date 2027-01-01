@@ -219,7 +219,8 @@ def obs_control_function(msg: func.ServiceBusMessage) -> None:
         action = data["action"]
         title = data.get("title")
     except (json.JSONDecodeError, KeyError) as exc:
-        logger.error("Malformed Service Bus message: %s — %s", body, exc)
+        # Keep the parse diagnostic before the body, which may end in an open credential value.
+        logger.error("Malformed Service Bus message: %s. Body: %s", exc, body)
         return  # Dead-letter on persistent errors is handled by Service Bus
 
     # Load server configuration
