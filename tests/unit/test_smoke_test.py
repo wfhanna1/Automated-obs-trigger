@@ -9,6 +9,7 @@ The stop must be enqueued even if the start phase fails verification.
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -19,6 +20,33 @@ SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 import smoke_test  # noqa: E402
+
+
+def test_smoke_cli_help_with_workflow_dependencies():
+    """The smoke workflow installs azure-servicebus, which does not require PyYAML."""
+    runner = """
+import importlib.abc
+import runpy
+import sys
+
+class WithoutPyYAML(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "yaml" or fullname.startswith("yaml."):
+            raise ModuleNotFoundError("No module named 'yaml'", name="yaml")
+
+sys.meta_path.insert(0, WithoutPyYAML())
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", runner, str(SCRIPTS_DIR / "smoke_test.py"), "--help"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "--sb-connection-string" in result.stdout
 
 
 @pytest.fixture

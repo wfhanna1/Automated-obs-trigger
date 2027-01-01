@@ -16,7 +16,17 @@ from typing import ParamSpec, TypeVar
 from urllib.parse import quote, quote_plus
 
 from azure.core.exceptions import HttpResponseError
-from yaml.error import Mark
+
+# The standalone smoke CLI only installs azure-servicebus and its dependencies.
+_YAML_MARK: type | None
+try:
+    from yaml.error import Mark
+except ModuleNotFoundError as exc:
+    if exc.name != "yaml":
+        raise
+    _YAML_MARK = None
+else:
+    _YAML_MARK = Mark
 
 MASK = "***"
 _FIELDS = (
@@ -205,7 +215,7 @@ def redact_raised_credentials(function: Callable[_P, _R]) -> Callable[_P, _R]:
 
 
 def _redact_error_detail(value, key):
-    if not isinstance(value, Mark) or not value.buffer:
+    if _YAML_MARK is None or not isinstance(value, _YAML_MARK) or not value.buffer:
         return redact_diagnostic(value, key)
     # PyYAML renders a snippet from its Mark rather than from Exception.args.
     redacted = redact_credentials(value.buffer)
