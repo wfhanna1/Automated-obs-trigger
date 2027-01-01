@@ -21,20 +21,21 @@ jobs:
 
     steps:
       - name: Call LoadSchedule HTTP endpoint
+        env:
+          AZURE_FUNCTION_BASE_URL: ${{ secrets.AZURE_FUNCTION_BASE_URL }}
+          AZURE_FUNCTION_KEY: ${{ secrets.AZURE_FUNCTION_KEY }}
         run: |
-          HTTP_STATUS=$(curl -s -o /tmp/response.txt -w "%{http_code}" \
+          HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
             -X POST \
-            "${{ secrets.AZURE_FUNCTION_BASE_URL }}/api/load-schedule?code=${{ secrets.AZURE_FUNCTION_KEY }}" \
+            "$AZURE_FUNCTION_BASE_URL/api/load-schedule" \
+            -H "x-functions-key: $AZURE_FUNCTION_KEY" \
             -H "Content-Type: application/json")
 
-          echo "--- Function response ---"
-          cat /tmp/response.txt
-          echo ""
           echo "HTTP status: $HTTP_STATUS"
 
           # Fail the workflow if the function returned an error status
           if [ "$HTTP_STATUS" -ge 400 ]; then
-            echo "LoadSchedule function returned HTTP $HTTP_STATUS — check the response above."
+            echo "LoadSchedule function returned HTTP $HTTP_STATUS."
             exit 1
           fi
 

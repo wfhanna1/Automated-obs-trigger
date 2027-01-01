@@ -9,6 +9,8 @@ import logging
 import os
 from typing import Any
 
+from src.safe_logging import error_summary, suppress_library_logs
+
 logger = logging.getLogger(__name__)
 
 ENV_VAR = "APPLICATIONINSIGHTS_CONNECTION_STRING"
@@ -21,6 +23,9 @@ except ImportError:
 
 def configure_telemetry() -> None:
     """Set up Azure Monitor OpenTelemetry if a connection string is available."""
+    for namespace in ("azure", "paramiko", "uamqp", "urllib3"):
+        suppress_library_logs(namespace)
+
     if configure_azure_monitor is None:
         logger.warning(
             "azure-monitor-opentelemetry is not installed -- "
@@ -37,6 +42,10 @@ def configure_telemetry() -> None:
         return
 
     try:
-        configure_azure_monitor(connection_string=connection_string)
+        configure_azure_monitor(
+            connection_string=connection_string,
+            # Outbound dependency telemetry can include URL fields and SDK exceptions.
+            instrumentation_options={"requests": {"enabled": False}, "azure_sdk": {"enabled": False}},
+        )
     except Exception as exc:
-        logger.error("Failed to configure Azure Monitor telemetry: %s", exc)
+        logger.error("Failed to configure Azure Monitor telemetry: %s", error_summary(exc))

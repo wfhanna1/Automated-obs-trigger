@@ -2,17 +2,9 @@ name: Smoke Test - OBS Service Bus Pipeline
 
 # Validates the function deployment by sending a real Service Bus message
 # and confirming the OBSControl function consumes it without dead-lettering it.
-# If dead-lettered, the workflow fetches the exception from App Insights and
-# exits red so the failure is immediately visible in the Actions UI.
+# The workflow fails if the message is dead-lettered.
 #
 # Required GitHub secrets:
-#   AZURE_CREDENTIALS             -- JSON block used by azure/login@v3:
-#                                    {
-#                                      "clientId":       "<appId>",
-#                                      "clientSecret":   "<password>",
-#                                      "tenantId":       "<tenant>",
-#                                      "subscriptionId": "<subscriptionId>"
-#                                    }
 #   AZURE_SERVICE_BUS_CONNECTION  -- Primary connection string for the Service Bus
 #                                    namespace. Fetch with:
 #                                    az servicebus namespace authorization-rule keys list \
@@ -103,21 +95,12 @@ jobs:
       - name: Install dependencies
         run: pip install azure-servicebus
 
-      - name: Log in to Azure
-        uses: azure/login@v3
-        with:
-          creds: ${{ secrets.AZURE_CREDENTIALS }}
-
       - name: Run smoke test
+        env:
+          AZURE_SERVICE_BUS_CONNECTION: ${{ secrets.AZURE_SERVICE_BUS_CONNECTION }}
         run: |
           python scripts/smoke_test.py \
-            --sb-connection-string "${{ secrets.AZURE_SERVICE_BUS_CONNECTION }}" \
-            --app-insights-name obs-scheduler-ai-xheofbriqbtrw \
-            --resource-group obs-scheduler-rg \
+            --sb-connection-string "$AZURE_SERVICE_BUS_CONNECTION" \
             --server-id "${{ matrix.server }}" \
             --action "${{ needs.setup.outputs.action }}" \
             --command "${{ needs.setup.outputs.command }}"
-
-      - name: Log out of Azure
-        if: always()
-        run: az logout

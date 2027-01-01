@@ -204,11 +204,11 @@ class TestHealthEndpoint:
         mock_sb_client = MagicMock()
         mock_sb_client.__enter__ = MagicMock(return_value=mock_sb_client)
         mock_sb_client.__exit__ = MagicMock(return_value=False)
-        mock_sb_client.get_queue_sender.side_effect = Exception("Connection refused")
-        mock_sb_client.get_topic_sender.side_effect = Exception("Topic unavailable")
+        mock_sb_client.get_queue_sender.side_effect = ConnectionError("SharedAccessKey=synthetic-health-value")
+        mock_sb_client.get_topic_sender.side_effect = TimeoutError("SharedAccessKey=synthetic-health-value")
 
         mock_kv_client = MagicMock()
-        mock_kv_client.list_properties_of_secrets.side_effect = Exception("Access denied")
+        mock_kv_client.list_properties_of_secrets.side_effect = PermissionError("Bearer synthetic-health-value")
 
         result = check_health(
             sb_connection="Endpoint=sb://bad.servicebus.windows.net/;SharedAccessKeyName=test;SharedAccessKey=dGVzdA==",
@@ -222,6 +222,6 @@ class TestHealthEndpoint:
         assert "error" in result["checks"]["own_service_bus"]
         assert "error" in result["checks"]["platform_service_bus"]
         assert "error" in result["checks"]["key_vault"]
-        assert result["checks"]["own_service_bus"]["error"] == "Connection refused"
-        assert result["checks"]["platform_service_bus"]["error"] == "Topic unavailable"
-        assert result["checks"]["key_vault"]["error"] == "Access denied"
+        assert result["checks"]["own_service_bus"]["error"] == "ConnectionError"
+        assert result["checks"]["platform_service_bus"]["error"] == "TimeoutError"
+        assert result["checks"]["key_vault"]["error"] == "PermissionError"

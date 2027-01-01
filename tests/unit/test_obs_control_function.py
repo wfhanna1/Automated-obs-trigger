@@ -10,10 +10,12 @@ import base64
 import json
 import logging
 import sys
+import traceback
 import os
 from unittest.mock import MagicMock, patch
 
 import pytest
+from obsws_python.error import OBSSDKRequestError
 
 # Ensure the project root is on the path so function_app can be imported.
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -540,15 +542,17 @@ class TestBuildMacLaunchCommand:
 class TestMalformedMessage:
     """Verify obs_control_function handles malformed Service Bus messages gracefully."""
 
-    def test_malformed_json_returns_silently(self):
+    def test_malformed_json_returns_silently(self, caplog):
         """Malformed JSON should log error and return without raising."""
         from function_app import obs_control_function
 
         msg = MagicMock()
-        msg.get_body.return_value = b"not valid json"
+        msg.get_body.return_value = b'{"password":"synthetic-malformed-token"'
 
         # Must not raise — returns silently for dead-letter handling
         obs_control_function(msg)
+        assert "Malformed Service Bus message" in caplog.text
+        assert "synthetic-malformed-token" not in caplog.text
 
     def test_missing_key_returns_silently(self):
         """JSON missing required keys should log error and return without raising."""
@@ -568,7 +572,7 @@ class TestMalformedMessage:
         mock_get_env.return_value = "https://example.com"
         mock_load_servers.side_effect = Exception("network error")
 
-        with pytest.raises(Exception, match="network error"):
+        with pytest.raises(Exception, match="Cannot load servers config: Exception"):
             obs_control_function(_make_sb_message(VALID_BODY))
 
     @patch("function_app._load_servers_config")
@@ -593,7 +597,7 @@ class TestMalformedMessage:
         mock_load_servers.return_value = fake_server_config
         mock_get_kv_secret.side_effect = Exception("Key Vault unreachable")
 
-        with pytest.raises(Exception, match="Key Vault unreachable"):
+        with pytest.raises(Exception, match="Failed to retrieve secrets from Key Vault: Exception"):
             obs_control_function(_make_sb_message(VALID_BODY))
 
 
@@ -1070,13 +1074,13 @@ class TestFailureLogSeverityByAttempt:
         mock_get_kv_secret.side_effect = lambda _uri, name: (
             b64_key if "ssh-key" in name else "obs-password"
         )
-        mock_launch_obs.side_effect = RuntimeError("terminal failure")
+        mock_launch_obs.side_effect = OBSSDKRequestError("StartRecord", 500, "synthetic-obs-response-token")
 
-        msg = _make_sb_message(VALID_BODY)
+        msg = _make_sb_message({**VALID_BODY, "title": "synthetic-title-token"})
         msg.delivery_count = 3  # last attempt; about to dead-letter
 
         caplog.set_level(logging.DEBUG, logger="function_app")
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError, match="OBS status 500") as caught:
             obs_control_function(msg)
 
         failure_records = [
@@ -1088,3 +1092,9 @@ class TestFailureLogSeverityByAttempt:
             f"{[r.levelname for r in failure_records]}"
         )
 
+
+        assert "OBS status 500" in caplog.text
+        assert "synthetic-title-token" not in caplog.text
+        assert "synthetic-obs-response-token" not in caplog.text
+        assert caught.value.__context__ is None
+        assert "synthetic-obs-response-token" not in "".join(traceback.format_exception(caught.value))

@@ -896,7 +896,7 @@ class TestMakeSshClientLogsErrorOnExhaustedRetries:
     def test_make_ssh_client_logs_error_when_all_retries_exhausted(
         self, mock_ssh_class, mock_rsa_key, mock_sleep, fake_pem, caplog
     ):
-        """An ERROR-level log containing host, port, and retry count must be emitted
+        """An ERROR-level log containing the retry count must be emitted
         when _make_ssh_client exhausts all retries before the RuntimeError is raised."""
         # Arrange
         mock_client = MagicMock()
@@ -909,15 +909,15 @@ class TestMakeSshClientLogsErrorOnExhaustedRetries:
             with pytest.raises(RuntimeError):
                 _make_ssh_client("myhost", 2222, "user", fake_pem)
 
-        # Assert — an ERROR record must mention the host, port, and retry count
+        # Assert the retry count is visible and connection details are omitted
         error_records = [r for r in caplog.records if r.levelno == logging.ERROR]
         assert error_records, (
             "Expected at least one ERROR-level log when SSH retries are exhausted, "
             "but none were emitted."
         )
         combined = " ".join(r.getMessage() for r in error_records)
-        assert "myhost" in combined, "ERROR log must include the target host."
-        assert "2222" in combined, "ERROR log must include the target port."
+        assert "myhost" not in combined
+        assert "2222" not in combined
         assert str(SSH_MAX_RETRIES) in combined, "ERROR log must include the retry count."
 
 
@@ -929,7 +929,7 @@ class TestLaunchObsLogsErrorOnFailure:
     def test_launch_obs_logs_error_when_ssh_exec_fails(
         self, mock_make_client, mock_ssh_exec, mock_sleep, fake_pem, caplog
     ):
-        """An ERROR-level log mentioning host and platform must be emitted when the
+        """An ERROR-level log mentioning the platform must be emitted when the
         SSH exec call inside launch_obs raises an exception."""
         # Arrange
         mock_client = MagicMock()
@@ -948,7 +948,7 @@ class TestLaunchObsLogsErrorOnFailure:
             "but none were emitted."
         )
         combined = " ".join(r.getMessage() for r in error_records)
-        assert "myhost" in combined, "ERROR log must include the host."
+        assert "myhost" not in combined
         assert "windows" in combined, "ERROR log must include the platform."
 
 

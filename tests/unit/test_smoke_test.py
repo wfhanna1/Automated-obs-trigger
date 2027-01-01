@@ -27,8 +27,6 @@ def args_start():
     import argparse
     return argparse.Namespace(
         sb_connection_string="Endpoint=sb://fake.servicebus.windows.net/;SharedAccessKeyName=x;SharedAccessKey=y",
-        app_insights_name="fake-ai",
-        resource_group="fake-rg",
         server_id="win-server-1",
         action="recording",
         command="start",
@@ -72,7 +70,7 @@ def test_start_command_enqueues_matching_stop_after_success(monkeypatch, args_st
 
 
 def test_start_command_enqueues_stop_even_when_start_phase_dead_letters(
-    monkeypatch, args_start
+    monkeypatch, args_start, capsys
 ):
     """Cleanup stop must run even when the start phase dead-letters."""
     sent: list[str] = []
@@ -93,8 +91,6 @@ def test_start_command_enqueues_stop_even_when_start_phase_dead_letters(
 
     monkeypatch.setattr(smoke_test, "send_message", fake_send)
     monkeypatch.setattr(smoke_test, "get_queue_counts", fake_counts)
-    monkeypatch.setattr(smoke_test, "fetch_app_insights_exceptions",
-                        lambda *_a, **_kw: "fake exception output")
     monkeypatch.setattr(smoke_test.time, "sleep", lambda _s: None)
     monkeypatch.setattr(
         smoke_test.ServiceBusAdministrationClient,
@@ -111,5 +107,21 @@ def test_start_command_enqueues_stop_even_when_start_phase_dead_letters(
     )
     assert payloads[0]["command"] == "start"
     assert payloads[1]["command"] == "stop"
+    output = capsys.readouterr().out
+    assert "dead-lettered" in output
+    assert "win-server-1" not in output
 
 
+
+def test_smoke_test_cli_summarizes_sdk_failure(monkeypatch, args_start, capsys):
+    monkeypatch.setattr(smoke_test, "parse_args", lambda: args_start)
+
+    def fail(_args):
+        raise ConnectionError("SharedAccessKey=synthetic-smoke-credential")
+
+    monkeypatch.setattr(smoke_test, "run", fail)
+    with pytest.raises(SystemExit) as caught:
+        smoke_test.main()
+
+    assert caught.value.code == 1
+    assert capsys.readouterr().err == "[smoke_test] FAIL: ConnectionError.\n"

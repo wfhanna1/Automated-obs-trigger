@@ -19,6 +19,8 @@ from contextlib import contextmanager
 
 import paramiko
 
+from src.safe_logging import error_summary
+
 logger = logging.getLogger(__name__)
 
 # How long to wait after launching OBS before attempting WebSocket connection
@@ -52,7 +54,7 @@ def _make_ssh_client(host: str, port: int, user: str, key_pem: str) -> paramiko.
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
 
-    last_exc: Exception | None = None
+    failure = "unknown error"
     for attempt in range(1, SSH_MAX_RETRIES + 1):
         try:
             client.connect(
@@ -63,34 +65,30 @@ def _make_ssh_client(host: str, port: int, user: str, key_pem: str) -> paramiko.
                 timeout=SSH_CONNECT_TIMEOUT,
                 banner_timeout=SSH_CONNECT_TIMEOUT,
             )
-            logger.debug("SSH connected to %s:%d (attempt %d).", host, port, attempt)
+            logger.debug("SSH connected (attempt %d).", attempt)
             return client
         except Exception as exc:
-            last_exc = exc
+            failure = error_summary(exc)
             logger.warning(
-                "SSH connection to %s:%d failed (attempt %d/%d): %s",
-                host, port, attempt, SSH_MAX_RETRIES, exc,
+                "SSH connection failed (attempt %d/%d): %s",
+                attempt, SSH_MAX_RETRIES, failure,
             )
             if attempt < SSH_MAX_RETRIES:
                 time.sleep(2 ** attempt)  # 2s, 4s back-off
 
     logger.error(
-        "SSH connection to %s:%d failed after %d attempts: %s",
-        host, port, SSH_MAX_RETRIES, last_exc,
+        "SSH connection failed after %d attempts: %s", SSH_MAX_RETRIES, failure,
     )
     raise RuntimeError(
-        f"Could not SSH to {host}:{port} after {SSH_MAX_RETRIES} attempts: {last_exc}"
+        f"Could not SSH after {SSH_MAX_RETRIES} attempts: {failure}"
     )
 
 
 def _ssh_exec(client: paramiko.SSHClient, command: str) -> tuple[str, str]:
     """Run a command over SSH and return (stdout, stderr)."""
-    logger.debug("SSH exec: %s", command)
     _, stdout, stderr = client.exec_command(command, timeout=30)
     out = stdout.read().decode().strip()
     err = stderr.read().decode().strip()
-    if err:
-        logger.debug("SSH stderr: %s", err)
     return out, err
 
 
@@ -123,7 +121,7 @@ def _build_sentinel_cleanup_command(platform: str) -> str:
             'rm -rf "$HOME/Library/Application Support/obs-studio/.sentinel" '
             '"$HOME/Library/Application Support/obs-studio/safe_mode"'
         )
-    raise ValueError(f"Unrecognised platform '{platform}'. Expected 'windows' or 'mac'.")
+    raise ValueError("Unrecognised platform. Expected 'windows' or 'mac'.")
 
 
 def _build_mac_launch_command(obs_path: str, scene: str | None, launch_action: str | None) -> str:
@@ -137,7 +135,7 @@ def _build_mac_launch_command(obs_path: str, scene: str | None, launch_action: s
     """
     if launch_action is not None and launch_action not in ("streaming", "recording"):
         raise ValueError(
-            f"Unrecognised launch_action '{launch_action}'. Expected 'streaming', 'recording', or None."
+            "Unrecognised launch_action. Expected 'streaming', 'recording', or None."
         )
     # open requires the .app bundle path, not the binary inside it.
     # Derive it from the configured obs_path.
@@ -188,8 +186,8 @@ def launch_obs(
         cleanup_cmd = _build_sentinel_cleanup_command(platform)
         _, cleanup_err = _ssh_exec(client, cleanup_cmd)
         if cleanup_err:
-            logger.warning("Sentinel cleanup stderr on %s: %s", host, cleanup_err)
-        logger.info("Cleared OBS sentinel on %s (%s).", host, platform)
+            logger.warning("Sentinel cleanup returned stderr.")
+        logger.info("Cleared OBS sentinel (%s).", platform)
 
         if platform == "windows":
             # Start-Process via an SSH exec channel runs in a non-interactive session
@@ -212,20 +210,21 @@ def launch_obs(
 
             _, err = _ssh_exec(client, register_cmd)
             if err:
-                logger.warning("Task registration stderr on %s: %s", host, err)
+                logger.warning("OBS launch task registration returned stderr.")
             _, err = _ssh_exec(client, run_cmd)
             if err:
-                logger.warning("Task start stderr on %s: %s", host, err)
+                logger.warning("OBS launch task start returned stderr.")
         else:
             # Mac: launchctl asuser injects OBS into the logged-on user's Aqua session,
             # giving it access to WindowServer — which nohup over SSH cannot provide.
             command = _build_mac_launch_command(obs_path, scene, launch_action)
             _ssh_exec(client, command)
 
-        logger.info("OBS launch command sent to %s (%s). Waiting %ds for startup…",
-                    host, platform, OBS_LAUNCH_WAIT_SECONDS)
+        logger.info("OBS launch command sent (%s). Waiting %ds for startup…",
+                    platform, OBS_LAUNCH_WAIT_SECONDS)
     except Exception as exc:
-        logger.error("Failed to launch OBS on %s (%s): %s", host, platform, exc)
+        logger.error("Failed to launch OBS (%s): %s",
+                     platform if platform in ("windows", "mac") else "unknown platform", error_summary(exc))
         raise
     finally:
         client.close()
@@ -255,7 +254,7 @@ def kill_obs(host: str, port: int, user: str, key_pem: str, platform: str) -> No
             command = "pkill -x OBS || true"
 
         _ssh_exec(client, command)
-        logger.info("OBS kill command sent to %s (%s).", host, platform)
+        logger.info("OBS kill command sent.")
     finally:
         client.close()
 
@@ -284,11 +283,11 @@ def run_close_exe(host: str, port: int, user: str, key_pem: str, exe_path: str) 
         run_cmd = 'Start-ScheduledTask -TaskName "OBSClose"'
         _, err = _ssh_exec(client, register_cmd)
         if err:
-            logger.warning("OBSClose task registration stderr on %s: %s", host, err)
+            logger.warning("OBSClose task registration returned stderr.")
         _, err = _ssh_exec(client, run_cmd)
         if err:
-            logger.warning("OBSClose task start stderr on %s: %s", host, err)
-        logger.info("close.exe dispatched via Task Scheduler on %s.", host)
+            logger.warning("OBSClose task start returned stderr.")
+        logger.info("close.exe dispatched via Task Scheduler.")
     finally:
         client.close()
 
@@ -306,6 +305,8 @@ def _forward(local_sock: socket.socket, channel: paramiko.Channel) -> None:
                 dst_send(data)
         except (OSError, EOFError):
             pass
+        except Exception as exc:
+            logger.error("SSH tunnel forwarding failed: %s", error_summary(exc))
 
     t1 = threading.Thread(target=_pipe, args=(local_sock.recv, channel.sendall), daemon=True)
     t2 = threading.Thread(target=_pipe, args=(channel.recv, local_sock.sendall), daemon=True)
@@ -343,7 +344,7 @@ def obs_tunnel(host: str, ssh_port: int, user: str, key_pem: str, ws_port: int):
     try:
         transport.connect(username=user, pkey=pkey)
     except Exception as exc:
-        logger.error("SSH tunnel transport connect to %s:%d failed: %s", host, ssh_port, exc)
+        logger.error("SSH tunnel transport connect failed: %s", error_summary(exc))
         transport.close()
         raise
 
@@ -370,18 +371,21 @@ def obs_tunnel(host: str, ssh_port: int, user: str, key_pem: str, ws_port: int):
                 continue
             except OSError:
                 break
+            except Exception as exc:
+                logger.error("SSH tunnel channel failed: %s", error_summary(exc))
+                break
 
     accept_thread = threading.Thread(target=_accept_loop, daemon=True)
     accept_thread.start()
 
     try:
-        logger.debug("SSH tunnel open: localhost:%d → %s:%d", local_port, host, ws_port)
+        logger.debug("SSH tunnel open on localhost:%d.", local_port)
         yield local_port
     finally:
         stop_event.set()
         server_sock.close()
         accept_thread.join(timeout=2)
         transport.close()
-        logger.debug("SSH tunnel closed to %s.", host)
+        logger.debug("SSH tunnel closed.")
 
 

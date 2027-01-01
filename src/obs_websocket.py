@@ -11,35 +11,18 @@ never exposed directly to the internet.
 from __future__ import annotations
 
 import logging
-import re
 import time
 
 import obsws_python as obs
 from obsws_python.error import OBSSDKRequestError
 
+from src.safe_logging import error_summary, suppress_library_logs
+
 logger = logging.getLogger(__name__)
 
-# Pattern matching password='...' or password="..." in log messages
-_PASSWORD_PATTERN = re.compile(r"password=(['\"]).*?\1")
-
-
-class PasswordRedactionFilter(logging.Filter):
-    """Redact OBS WebSocket passwords from log messages.
-
-    The obsws_python library logs connection parameters including the
-    password in plaintext. This filter replaces the password value with
-    '***' before the message reaches any handler.
-    """
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        if isinstance(record.msg, str) and "password=" in record.msg:
-            record.msg = _PASSWORD_PATTERN.sub(r"password=\1***\1", record.msg)
-        return True
-
-
-# Install the filter on the obsws_python logger so all child loggers
-# (e.g. obsws_python.baseclient.ReqClient) inherit it.
-logging.getLogger("obsws_python").addFilter(PasswordRedactionFilter())
+# The SDK's child loggers emit connection arguments, responses and tracebacks.
+suppress_library_logs("obsws_python")
+suppress_library_logs("websocket")
 
 # How long to wait between WebSocket connection retries
 WS_RETRY_INTERVAL = 3
@@ -74,7 +57,7 @@ def _connect(local_port: int, password: str) -> obs.ReqClient:
     Raises:
         RuntimeError: If connection cannot be established within the retry limit.
     """
-    last_exc: Exception | None = None
+    failure = "unknown error"
     for attempt in range(1, WS_MAX_RETRIES + 1):
         try:
             client = obs.ReqClient(
@@ -88,21 +71,21 @@ def _connect(local_port: int, password: str) -> obs.ReqClient:
             )
             return client
         except Exception as exc:
-            last_exc = exc
+            failure = error_summary(exc)
             logger.debug(
                 "OBS WebSocket not ready on localhost:%d (attempt %d/%d): %s",
-                local_port, attempt, WS_MAX_RETRIES, exc,
+                local_port, attempt, WS_MAX_RETRIES, failure,
             )
             if attempt < WS_MAX_RETRIES:
                 time.sleep(WS_RETRY_INTERVAL)
 
     logger.error(
         "OBS WebSocket connection to localhost:%d failed after %d attempts: %s",
-        local_port, WS_MAX_RETRIES, last_exc,
+        local_port, WS_MAX_RETRIES, failure,
     )
     raise RuntimeError(
         f"Could not connect to OBS WebSocket on localhost:{local_port} "
-        f"after {WS_MAX_RETRIES} attempts: {last_exc}"
+        f"after {WS_MAX_RETRIES} attempts: {failure}"
     )
 
 
@@ -120,7 +103,7 @@ def start_action(local_port: int, password: str, action: str) -> None:
         RuntimeError: If WebSocket connection fails.
     """
     if action not in ("recording", "streaming"):
-        raise ValueError(f"Unknown action '{action}'. Must be 'recording' or 'streaming'.")
+        raise ValueError("Unknown action. Must be 'recording' or 'streaming'.")
 
     client = _connect(local_port, password)
     try:
@@ -131,7 +114,7 @@ def start_action(local_port: int, password: str, action: str) -> None:
             client.start_stream()
             logger.info("OBS streaming started (localhost:%d).", local_port)
     except Exception as exc:
-        logger.error("Failed to start %s on localhost:%d: %s", action, local_port, exc)
+        logger.error("Failed to start %s on localhost:%d: %s", action, local_port, error_summary(exc))
         raise
     finally:
         client.disconnect()
@@ -159,7 +142,7 @@ def verify_action_active(local_port: int, password: str, action: str) -> None:
                       the output never became active within the poll window.
     """
     if action not in ("recording", "streaming"):
-        raise ValueError(f"Unknown action '{action}'. Must be 'recording' or 'streaming'.")
+        raise ValueError("Unknown action. Must be 'recording' or 'streaming'.")
 
     # _connect retries; a failure here means OBS never finished starting — the
     # signature of a machine stuck on the safe-mode dialog.
@@ -214,7 +197,7 @@ def stop_action(local_port: int, password: str, action: str) -> None:
                 if exc.code == 501:
                     logger.warning("OBS recording was already stopped (OutputNotRunning).")
                 else:
-                    logger.error("Failed to stop recording on localhost:%d: %s", local_port, exc)
+                    logger.error("Failed to stop recording on localhost:%d: %s", local_port, error_summary(exc))
                     raise
             logger.info("OBS recording stopped (localhost:%d).", local_port)
         elif action == "streaming":
@@ -224,10 +207,10 @@ def stop_action(local_port: int, password: str, action: str) -> None:
                 if exc.code == 501:
                     logger.warning("OBS streaming was already stopped (OutputNotRunning).")
                 else:
-                    logger.error("Failed to stop streaming on localhost:%d: %s", local_port, exc)
+                    logger.error("Failed to stop streaming on localhost:%d: %s", local_port, error_summary(exc))
                     raise
             logger.info("OBS streaming stopped (localhost:%d).", local_port)
         else:
-            raise ValueError(f"Unknown action '{action}'. Must be 'recording' or 'streaming'.")
+            raise ValueError("Unknown action. Must be 'recording' or 'streaming'.")
     finally:
         client.disconnect()
